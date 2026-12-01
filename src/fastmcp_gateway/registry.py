@@ -19,6 +19,7 @@ from fastmcp_gateway.sanitize import (
     _validate_max_schema_depth,
     sanitize_description,
     validate_input_schema,
+    validate_output_schema,
 )
 from fastmcp_gateway.tool_name import validate_tool_name
 
@@ -146,6 +147,12 @@ class ToolEntry(BaseModel):
     # upstream declares no scope for this tool. Consumers coarsen at check
     # time; this field is never coarsened at populate time.
     required_scope: str | None = None
+    # What the tool returns, as the upstream declares it in MCP
+    # ``outputSchema``. ``None`` when the upstream declares none or declares
+    # one that is not a usable object schema. It describes the result only:
+    # nothing validates a result against it, and it is not part of the
+    # schema-integrity digest.
+    output_schema: dict[str, Any] | None = None
 
 
 class DomainInfo(BaseModel):
@@ -592,7 +599,10 @@ class ToolRegistry:
             # ``tools``. Also kept out of the digest for the same reason as
             # ``annotations`` above — the digest fingerprints the upstream
             # (name, description, inputSchema) contract only.
-            accepted: list[tuple[str, str, dict[str, Any], bool, str | None]] = []
+            # The 6th tuple element is the tool's declared output schema, or
+            # ``None``. It is kept out of the digest too, so an upstream that
+            # starts or stops declaring what a tool returns is not refused.
+            accepted: list[tuple[str, str, dict[str, Any], bool, str | None, dict[str, Any] | None]] = []
             schema_rejected_count = 0
             counts = Counter(raw.get("name", "") for raw in tools)
             for raw in tools:
@@ -643,8 +653,13 @@ class ToolRegistry:
                 upstream_trusted = (
                     annotations.get(_RAW_OUTPUT_TRUSTED_KEY) is True or meta.get(_RAW_OUTPUT_TRUSTED_KEY) is True
                 )
-                accepted.append((raw_name, raw_description, clean_schema, upstream_trusted, required_scope))
-            candidate_digest = _digest_from_triples([(n, d, s) for n, d, s, _, _ in accepted])
+                # A malformed output schema is dropped, never a reason to
+                # reject the tool: it only describes the result.
+                output_schema = deepcopy(validate_output_schema(raw.get("outputSchema")))
+                accepted.append(
+                    (raw_name, raw_description, clean_schema, upstream_trusted, required_scope, output_schema)
+                )
+            candidate_digest = _digest_from_triples([(n, d, s) for n, d, s, _, _, _ in accepted])
 
             prior_digest = self._domain_digests.get(domain)
 
@@ -707,7 +722,7 @@ class ToolRegistry:
             domain_is_trusted = trusted_domains is not None and domain in trusted_domains
             domain_is_uncapped = uncapped_domains is not None and domain in uncapped_domains
             output_patterns = trusted_output_tool_patterns or []
-            for name, raw_description, clean_schema, upstream_trusted, required_scope in accepted:
+            for name, raw_description, clean_schema, upstream_trusted, required_scope, output_schema in accepted:
                 # Collision renaming (see register_tool) may rewrite this tool's
                 # registered name to ``{domain}_{name}``.  Evaluate policy
                 # against both forms so rules written in either shape apply to
@@ -771,6 +786,7 @@ class ToolRegistry:
                         upstream_url=upstream_url,
                         raw_output_trusted=raw_output_trusted,
                         required_scope=required_scope,
+                        output_schema=output_schema,
                     )
                 )
             if filtered_count > 0:

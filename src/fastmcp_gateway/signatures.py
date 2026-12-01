@@ -14,6 +14,7 @@ ingested in the first place.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ParamInfo",
     "extract_params",
+    "format_return",
     "format_schema",
     "tool_to_signature",
 ]
@@ -330,6 +332,120 @@ def _format_object_props(props: dict[str, Any]) -> str:
     return "{" + ", ".join(parts) + "}"
 
 
+#: The key FastMCP sets on an output schema it built by wrapping a
+#: non-object return under ``result``.
+_WRAPPED_RESULT_KEY = "x-fastmcp-wrap-result"
+
+_LOCAL_DEFS_PREFIX = "#/$defs/"
+
+
+def _resolve_local_ref(schema: Any, root: dict[str, Any]) -> Any:
+    """*schema* with a local ``$ref`` into *root*'s ``$defs`` followed one step.
+
+    A reference that names no definition of *root*, or points outside it,
+    resolves to ``None`` (an unknown type).
+    """
+    if not isinstance(schema, dict) or "$ref" not in schema:
+        return schema
+    ref = schema["$ref"]
+    defs = root.get("$defs")
+    if isinstance(ref, str) and ref.startswith(_LOCAL_DEFS_PREFIX) and isinstance(defs, dict):
+        return defs.get(ref[len(_LOCAL_DEFS_PREFIX) :])
+    return None
+
+
+def _shallow_names(schema: Any, root: dict[str, Any], *, in_list: bool = False, followed: bool = False) -> list[str]:
+    """The Python type names of a value described by *schema*, without its inner structure.
+
+    An object is ``dict`` whatever fields it declares, and an array names its
+    element type only when *in_list* is false, so a list of lists is
+    ``list[list]``. ``anyOf`` / ``oneOf`` and a ``type`` list give one name per
+    alternative. ``None`` stands for JSON ``null``.
+
+    One reference is followed on the way to a name (*followed* records that it
+    has been); a second one is an unknown type, so definitions that refer to
+    each other cannot recurse without end.
+    """
+    if isinstance(schema, dict) and "$ref" in schema:
+        if followed:
+            return ["any"]
+        schema = _resolve_local_ref(schema, root)
+        followed = True
+    if not isinstance(schema, dict):
+        return ["any"]
+    for keyword in ("anyOf", "oneOf"):
+        members = schema.get(keyword)
+        if isinstance(members, list) and members:
+            return [
+                name for member in members for name in _shallow_names(member, root, in_list=in_list, followed=followed)
+            ]
+    declared = schema.get("type")
+    type_names = [declared] if isinstance(declared, str) else declared if isinstance(declared, list) else []
+    names: list[str] = []
+    for type_name in type_names:
+        match type_name:
+            case "string":
+                names.append("str")
+            case "integer":
+                names.append("int")
+            case "number":
+                names.append("float")
+            case "boolean":
+                names.append("bool")
+            case "null":
+                names.append("None")
+            case "object":
+                names.append("dict")
+            case "array":
+                items = schema.get("items")
+                if in_list or not isinstance(items, dict):
+                    names.append("list")
+                else:
+                    names.append(f"list[{_join_names(_shallow_names(items, root, in_list=True, followed=followed))}]")
+            case _:
+                names.append("any")
+    return names or ["any"]
+
+
+def _join_names(names: list[str]) -> str:
+    """*names* as a union: each once, in first-seen order, ``None`` last."""
+    unique = list(dict.fromkeys(names))
+    if "any" in unique:
+        return "any"
+    ordered = [name for name in unique if name != "None"]
+    if "None" in unique:
+        ordered.append("None")
+    return " | ".join(ordered)
+
+
+def format_return(schema: dict[str, Any] | None) -> str:
+    """Render a tool's declared output schema as a one-line Python-style return type.
+
+    ``any`` when the tool declares no output schema, and ``dict`` for an
+    object that names no fields. Otherwise ``{"field": type, ...}`` for the
+    top-level fields in the schema's own order, each type one level deep:
+    ``str``, ``int``, ``float``, ``bool``, ``dict``, ``list[dict]``,
+    ``list[str]``, and ``X | None`` for a nullable field. A local ``$ref``
+    into ``$defs`` is followed one step, and ``anyOf`` / ``oneOf`` print as a
+    union. A return FastMCP wrapped under ``result`` (a list or a scalar)
+    prints as the type under ``result``.
+    """
+    if not isinstance(schema, dict):
+        return "any"
+    props = schema.get("properties")
+    if not isinstance(props, dict) or not props:
+        return "dict"
+    if schema.get(_WRAPPED_RESULT_KEY) is True and "result" in props:
+        return _join_names(_shallow_names(props["result"], schema))
+    # A field name is printed as a JSON string, so a quote or a line break in
+    # one cannot end the string early or split the line.
+    parts = [
+        f"{json.dumps(str(name), ensure_ascii=False)}: {_join_names(_shallow_names(prop, schema))}"
+        for name, prop in props.items()
+    ]
+    return "{" + ", ".join(parts) + "}"
+
+
 def tool_to_signature(tool: ToolEntry) -> str:
     """Render a :class:`ToolEntry` as a Python function-signature block.
 
@@ -340,6 +456,9 @@ def tool_to_signature(tool: ToolEntry) -> str:
     A top-level parameter with declared value bounds is annotated with them,
     ``top: Annotated[int, '0 < top <= 100']``, so a caller sees the limit
     before it calls rather than from the rejection.
+
+    The signature ends with what the tool returns, as :func:`format_return`
+    renders its declared output schema: ``-> any`` when it declares none.
     """
     params = extract_params(tool.input_schema)
     parts: list[str] = []
@@ -353,7 +472,7 @@ def tool_to_signature(tool: ToolEntry) -> str:
             part += " = None"
         parts.append(part)
 
-    sig = f"{tool.name}({', '.join(parts)}) -> any"
+    sig = f"{tool.name}({', '.join(parts)}) -> {format_return(tool.output_schema)}"
     if tool.description:
         sig += f"\n  {tool.description}"
     return sig
