@@ -495,6 +495,11 @@ class UpstreamManager:
                     "description": t.description or "",
                     "inputSchema": t.input_schema,
                 }
+                # What the tool declares it returns (optional). The registry
+                # decides whether the declaration is usable.
+                output_schema = getattr(t, "output_schema", None)
+                if output_schema is not None:
+                    entry["outputSchema"] = output_schema
                 # MCP tool ``annotations`` (optional) can carry custom
                 # extension keys like ``x-raw-output-trusted``, which the
                 # MCP SDK v2's ``ToolAnnotations`` model drops on parse.

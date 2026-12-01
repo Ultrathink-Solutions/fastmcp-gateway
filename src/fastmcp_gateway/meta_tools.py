@@ -24,7 +24,13 @@ from fastmcp_gateway.errors import (
     parse_www_authenticate,
 )
 from fastmcp_gateway.hooks import ExecutionContext, ExecutionDenied, HookRunner, ListToolsContext
-from fastmcp_gateway.signatures import declared_types, extract_params, tool_to_signature, type_admits
+from fastmcp_gateway.signatures import (
+    declared_types,
+    extract_params,
+    format_return,
+    tool_to_signature,
+    type_admits,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -113,6 +119,17 @@ def _tool_parameters(registry: ToolRegistry, entry: ToolEntry) -> dict[str, Any]
     validated when the tool was registered; nothing rewrites it on the way out.
     """
     return _registered_entry(registry, entry).input_schema
+
+
+def _return_line(entry: ToolEntry) -> dict[str, str]:
+    """``{"returns_signature": ...}`` for a tool whose declared return names its fields, else ``{}``.
+
+    The line is the tool's return type as its signature prints it. ``any`` (no
+    declared return) and ``dict`` (an object naming no fields) tell a caller
+    nothing it can use, so neither is served.
+    """
+    line = format_return(entry.output_schema)
+    return {} if line in ("any", "dict") else {"returns_signature": line}
 
 
 def _json_result(payload: dict[str, Any]) -> ToolResult:
@@ -585,13 +602,18 @@ def register_meta_tools(
         the tool's description when it has one, for example
         `widgets_list(status: Literal['open', 'closed'], limit: Annotated[int, '1 <= limit <= 100'] = None) -> any`.
         Required parameters come first, and optional ones end in `= None`. Pass those names and values
-        to `execute_tool` as `arguments`. With `format="schema"`, it returns JSON that lists each tool's
+        to `execute_tool` as `arguments`. A signature ends with what the tool returns: its top-level
+        fields and their types, such as `-> {"items": list[dict], "next_page": str | None}`, when the
+        tool's server declares them, `dict` for an object with no declared fields, and `any` when
+        nothing is declared. With `format="schema"`, it returns JSON that lists each tool's
         `name` and `description`, plus its `domain` and `group` where your request did not already fix
         them. When you pass `domain` without `group` or `query`, each tool also carries `parameters`,
         its input JSON Schema, exactly as `get_tool_schema` returns it, so one call lists a domain with
         every schema in one answer (a large domain gives a large answer), and `original_name`, the name
         its own server gives it (equal to `name` unless the gateway renamed the tool to tell it apart
-        from a same-named tool in another domain). An empty listing means no tool matched.
+        from a same-named tool in another domain). A tool whose server declares its return fields also
+        carries `returns_signature`, the return type its signature ends with. An empty listing means
+        no tool matched.
 
         An unknown `domain` or `group`, or one with no tool you can use, returns
         `{"error": "...", "code": "domain_not_found"}` (or `"group_not_found"`), with the valid names
@@ -725,6 +747,7 @@ def register_meta_tools(
                             "group": r.group,
                             "description": r.description,
                             "parameters": _tool_parameters(registry, r),
+                            **_return_line(r),
                         }
                         for r in (_registered_entry(registry, t) for t in tools)
                     ],
@@ -752,7 +775,10 @@ def register_meta_tools(
         parameter means, or which fields of a nested object are required and what values they accept.
 
         Returns JSON: `{"name", "domain", "group", "description", "parameters"}`, where `parameters`
-        is the tool's input JSON Schema. Build `execute_tool`'s `arguments` to match it.
+        is the tool's input JSON Schema. Build `execute_tool`'s `arguments` to match it. When the
+        tool's server declares what the tool returns, the answer also has `returns`, the tool's output
+        JSON Schema, which describes the result `execute_tool` gives you for it. `returns_signature`
+        is then its top-level fields and their types on one line, present when the schema names fields.
 
         The name must match exactly. An unknown name, or a tool hidden from you, returns
         `{"error": "...", "code": "tool_not_found", "details": {"tool_name", "suggestions"}}`, where
@@ -775,15 +801,18 @@ def register_meta_tools(
 
             if entry is not None:
                 span.set_attribute("gateway.domain", entry.domain)
-                return _json_result(
-                    {
-                        "name": entry.name,
-                        "domain": entry.domain,
-                        "group": entry.group,
-                        "description": entry.description,
-                        "parameters": _tool_parameters(registry, entry),
-                    }
-                )
+                registered = _registered_entry(registry, entry)
+                payload: dict[str, Any] = {
+                    "name": entry.name,
+                    "domain": entry.domain,
+                    "group": entry.group,
+                    "description": entry.description,
+                    "parameters": _tool_parameters(registry, entry),
+                }
+                if registered.output_schema is not None:
+                    payload["returns"] = registered.output_schema
+                payload.update(_return_line(registered))
+                return _json_result(payload)
 
             # Unknown tool (or filtered out): name the renamed tools of a
             # collided name, and suggest similar names.

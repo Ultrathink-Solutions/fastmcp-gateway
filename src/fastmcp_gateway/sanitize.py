@@ -535,8 +535,34 @@ def validate_input_schema(schema: Any, *, max_depth: int = DEFAULT_MAX_SCHEMA_DE
     return schema
 
 
+def validate_output_schema(schema: Any) -> dict[str, Any] | None:
+    """Return a tool's declared output schema when it is usable, else ``None``.
+
+    An output schema only describes what a tool returns; nothing is checked
+    against it, so a malformed one is dropped and never rejects the tool. It
+    is usable when it is a JSON object whose root ``type`` is ``"object"``
+    (as MCP requires of ``outputSchema``) and whose raw JSON nesting is within
+    :data:`_MAX_PHYSICAL_RECURSION`, the bound the input-schema traversal
+    stops at. The walk keeps its own stack, so a deeply nested value cannot
+    exhaust Python's.
+    """
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return None
+    pending: list[tuple[Any, int]] = [(schema, 0)]
+    while pending:
+        node, depth = pending.pop()
+        if depth > _MAX_PHYSICAL_RECURSION:
+            return None
+        if isinstance(node, dict):
+            pending.extend((value, depth + 1) for value in node.values())
+        elif isinstance(node, list):
+            pending.extend((item, depth + 1) for item in node)
+    return schema
+
+
 __all__ = [
     "SchemaValidationError",
     "sanitize_description",
     "validate_input_schema",
+    "validate_output_schema",
 ]

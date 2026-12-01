@@ -38,8 +38,8 @@ ONE_DOMAIN_DEFAULT = (
 ONE_DOMAIN_LISTING = (
     '{"domains": [{"name": "svc", "description": "", "tool_count": 1, "groups": ["widgets"]}], "total_tools": 1}'
 )
-# sha256 of the discover_tools description as served by v0.39.1.
-DISCOVER_DESCRIPTION_SHA256 = "a84cf7d75b326a1eaf60cb89011d7abfc4c4a091a44f0abf8176abe001d1b291"
+# sha256 of the discover_tools description as served when no preamble is set.
+DISCOVER_DESCRIPTION_SHA256 = "57adda43f68882aab07e55237dff01b261e373c9e1b9d486364792847d2bda83"
 
 
 def _gateway(**kwargs: Any) -> GatewayServer:

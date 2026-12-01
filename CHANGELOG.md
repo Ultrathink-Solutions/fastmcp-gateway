@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A tool's declared output schema is kept and shown.** An upstream may declare what a tool returns (MCP `outputSchema`). The gateway dropped that declaration at registration, so every signature ended `-> any` and a caller learned a result's shape only by calling the tool. The registry now keeps it as `ToolEntry.output_schema` and a caller sees it in three places:
+  - **The signature's return type.** A signature from `discover_tools`, and the `signature` detail of an `execute_tool` argument error, ends with the tool's top-level return fields and their types, for example `-> {"items": list[dict], "next_page": str | None}`. Each type is one level deep (`str`, `int`, `float`, `bool`, `dict`, `list[dict]`, `list[str]`, `X | None`), fields keep the schema's own order, a local `$ref` into `$defs` is followed one step, and `anyOf` / `oneOf` print as a union. A list or scalar return that FastMCP wrapped under `result` (`x-fastmcp-wrap-result`) prints as the type under `result`, such as `-> list[dict]`. An object that names no fields prints `-> dict`. A tool with no declared output schema still ends `-> any`, so its signature is unchanged.
+  - **`get_tool_schema` adds `returns`**, the whole output schema, when the tool has one, and **`returns_signature`**, the same one-line return type the signature ends with. `returns_signature` is present only when it names fields or a type (never for `any` or `dict`). A tool with no output schema gets neither key, so its answer is unchanged.
+  - **The `format="schema"` domain listing of `discover_tools` adds `returns_signature`** to each tool that has one, under the same rule. It does not add the whole output schema: that listing already carries every tool's input schema, and the one line costs far less.
+
+  A declared output schema is kept when it is a JSON object whose root `type` is `"object"` and whose raw nesting is within the bound the input-schema check stops at (100 levels). Anything else is stored as `None` and the tool still registers: the declaration only describes a result, and no result is validated against it. **The schema-integrity digest does not change.** It still covers name, description and input schema only, so an upstream that starts, stops or changes declaring a return shape is not refused at refresh, and upgrading the gateway does not change any domain's digest. `signatures.format_return(schema)` is the new public function that renders the one-line return type.
+
 ## [0.40.0] - 2026-11-20
 
 This is a minor release: two additive options, both off by default. With neither set, nothing changes.
