@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-01
+
+This is a minor release: one additive feature. A tool whose upstream declares no output schema is listed, described and called exactly as before, and no domain's schema-integrity digest changes.
+
 ### Added
 
 - **A tool's declared output schema is kept and shown.** An upstream may declare what a tool returns (MCP `outputSchema`). The gateway dropped that declaration at registration, so every signature ended `-> any` and a caller learned a result's shape only by calling the tool. The registry now keeps it as `ToolEntry.output_schema` and a caller sees it in three places:
