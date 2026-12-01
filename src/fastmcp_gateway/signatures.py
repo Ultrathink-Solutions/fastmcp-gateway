@@ -14,6 +14,7 @@ ingested in the first place.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -353,21 +354,31 @@ def _resolve_local_ref(schema: Any, root: dict[str, Any]) -> Any:
     return None
 
 
-def _shallow_names(schema: Any, root: dict[str, Any], *, in_list: bool = False) -> list[str]:
+def _shallow_names(schema: Any, root: dict[str, Any], *, in_list: bool = False, followed: bool = False) -> list[str]:
     """The Python type names of a value described by *schema*, without its inner structure.
 
     An object is ``dict`` whatever fields it declares, and an array names its
     element type only when *in_list* is false, so a list of lists is
     ``list[list]``. ``anyOf`` / ``oneOf`` and a ``type`` list give one name per
     alternative. ``None`` stands for JSON ``null``.
+
+    One reference is followed on the way to a name (*followed* records that it
+    has been); a second one is an unknown type, so definitions that refer to
+    each other cannot recurse without end.
     """
-    schema = _resolve_local_ref(schema, root)
+    if isinstance(schema, dict) and "$ref" in schema:
+        if followed:
+            return ["any"]
+        schema = _resolve_local_ref(schema, root)
+        followed = True
     if not isinstance(schema, dict):
         return ["any"]
     for keyword in ("anyOf", "oneOf"):
         members = schema.get(keyword)
         if isinstance(members, list) and members:
-            return [name for member in members for name in _shallow_names(member, root, in_list=in_list)]
+            return [
+                name for member in members for name in _shallow_names(member, root, in_list=in_list, followed=followed)
+            ]
     declared = schema.get("type")
     type_names = [declared] if isinstance(declared, str) else declared if isinstance(declared, list) else []
     names: list[str] = []
@@ -390,7 +401,7 @@ def _shallow_names(schema: Any, root: dict[str, Any], *, in_list: bool = False) 
                 if in_list or not isinstance(items, dict):
                     names.append("list")
                 else:
-                    names.append(f"list[{_join_names(_shallow_names(items, root, in_list=True))}]")
+                    names.append(f"list[{_join_names(_shallow_names(items, root, in_list=True, followed=followed))}]")
             case _:
                 names.append("any")
     return names or ["any"]
@@ -426,7 +437,12 @@ def format_return(schema: dict[str, Any] | None) -> str:
         return "dict"
     if schema.get(_WRAPPED_RESULT_KEY) is True and "result" in props:
         return _join_names(_shallow_names(props["result"], schema))
-    parts = [f'"{name}": {_join_names(_shallow_names(prop, schema))}' for name, prop in props.items()]
+    # A field name is printed as a JSON string, so a quote or a line break in
+    # one cannot end the string early or split the line.
+    parts = [
+        f"{json.dumps(str(name), ensure_ascii=False)}: {_join_names(_shallow_names(prop, schema))}"
+        for name, prop in props.items()
+    ]
     return "{" + ", ".join(parts) + "}"
 
 

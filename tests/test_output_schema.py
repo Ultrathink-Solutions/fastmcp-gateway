@@ -240,6 +240,24 @@ class TestFormatReturn:
 
         assert format_return(schema) == '{"missing": any, "remote": any}'
 
+    def test_definitions_that_refer_to_each_other_print_any(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {"value": {"$ref": "#/$defs/Loop"}, "pair": {"$ref": "#/$defs/A"}},
+            "$defs": {
+                "Loop": {"anyOf": [{"$ref": "#/$defs/Loop"}, {"type": "null"}]},
+                "A": {"$ref": "#/$defs/B"},
+                "B": {"$ref": "#/$defs/A"},
+            },
+        }
+
+        assert format_return(schema) == '{"value": any, "pair": any}'
+
+    def test_a_field_name_is_printed_as_a_json_string(self) -> None:
+        schema = {"type": "object", "properties": {'a"b': {"type": "string"}, "line\nbreak": {"type": "integer"}}}
+
+        assert format_return(schema) == '{"a\\"b": str, "line\\nbreak": int}'
+
     def test_a_union_names_each_type_once_and_none_last(self) -> None:
         schema = {
             "type": "object",
